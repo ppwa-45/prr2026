@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ลงเวลาเข้าออกงาน</title>
+<style>
+  * { box-sizing: border-box; font-family: sans-serif; }
+  body { margin: 0; padding: 16px; background: #f4f5f7; color: #1f2430; }
+  main { max-width: 420px; margin: auto; text-align: center; }
+  video { width: 100%; max-height: 50vh; background: #000; border-radius: 12px; object-fit: contain; }
+  input, button { width: 100%; font-size: 20px; padding: 14px; margin-bottom: 10px; border-radius: 12px; }
+  input { border: 1px solid #c5c9d3; }
+  button { border: 0; color: #fff; font-weight: bold; }
+  button:disabled { opacity: .4; }
+  #in { background: #1a7f4b; padding: 22px; }
+  #out { background: #c0392b; padding: 22px; }
+  #flip { background: #4a5266; font-size: 16px; }
+  #msg { font-size: 18px; min-height: 50px; }
+</style>
+</head>
+<body>
+<main>
+  <h2>ลงเวลาเข้าออกงาน</h2>
+  <input id="name" placeholder="ชื่อของคุณ" maxlength="60">
+  <video id="video" autoplay playsinline muted></video>
+  <button id="flip">สลับกล้องหน้า/หลัง</button>
+  <button id="in" disabled>📷 ถ่ายรูป Check In</button>
+  <button id="out" disabled>📷 ถ่ายรูป Check Out</button>
+  <p id="msg" role="status">กำลังเปิดกล้อง...</p>
+</main>
+<script>
+  // วางลิงก์ Web app จาก Apps Script (ลงท้ายด้วย /exec)
+  const API_URL = 'https://script.google.com/macros/s/AKfycbynPfWckWqhB8oqbrEMzsg7AVFzlRuauqJCY6BYly5kpQbo_CZ9vjnIvU1auFHTsIA_wA/exec';
+
+  const $ = id => document.getElementById(id);
+  let facing = 'user', stream = null, sending = false;
+
+  try { $('name').value = localStorage.getItem('name') || ''; } catch (e) {}
+
+  function buttons() {
+    $('in').disabled = $('out').disabled = sending || !stream;
+    $('flip').disabled = sending;
+  }
+
+  function stopCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    buttons();
+  }
+
+  async function startCamera() {
+    stopCamera();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing }, audio: false });
+      $('video').srcObject = stream;
+      $('msg').textContent = 'พร้อมถ่ายรูป';
+    } catch (e) {
+      $('msg').textContent = '❌ เปิดกล้องไม่ได้ กรุณาอนุญาตกล้อง และเปิดด้วย Safari หรือ Chrome';
+    }
+    buttons();
+  }
+
+  function getPosition() {
+    return new Promise(resolve => {
+      if (!navigator.geolocation) return resolve({});
+      navigator.geolocation.getCurrentPosition(
+        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+        () => resolve({}),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+  }
+
+  // ถ่ายจากภาพสดของกล้องเท่านั้น ไม่มีช่องเลือกไฟล์จากเครื่อง
+  function takePhoto(name) {
+    const v = $('video');
+    if (!v.videoWidth) return null;
+    const scale = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth * scale;
+    c.height = v.videoHeight * scale;
+    const g = c.getContext('2d');
+    g.drawImage(v, 0, 0, c.width, c.height);
+    g.fillStyle = 'rgba(0,0,0,.6)';
+    g.fillRect(0, c.height - 34, c.width, 34);
+    g.fillStyle = '#fff';
+    g.font = '18px sans-serif';
+    g.fillText(name + '  ' + new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }), 10, c.height - 11);
+    return c.toDataURL('image/jpeg', 0.7);
+  }
+
+  async function send(type) {
+    const name = $('name').value.trim();
+    if (!name) { $('msg').textContent = 'ใส่ชื่อก่อน'; return; }
+    const photo = takePhoto(name);
+    if (!photo) { $('msg').textContent = 'กล้องยังไม่พร้อม'; return; }
+    sending = true;
+    buttons();
+    $('video').pause();
+    $('msg').textContent = 'กำลังส่ง...';
+    try {
+      const position = await getPosition();
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ name, type, photo, ...position })
+      });
+      const r = await res.json();
+      $('msg').textContent = (r.ok ? '✅ ' : '❌ ') + r.message;
+      try { localStorage.setItem('name', name); } catch (e) {}
+    } catch (e) {
+      $('msg').textContent = '❌ ส่งไม่สำเร็จ เช็กอินเทอร์เน็ตแล้วลองใหม่';
+    }
+    sending = false;
+    buttons();
+    $('video').play();
+  }
+
+  $('in').onclick = () => send('IN');
+  $('out').onclick = () => send('OUT');
+  $('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
+  document.addEventListener('visibilitychange', () => document.hidden ? stopCamera() : startCamera());
+  startCamera();
+</script>
+</body>
+</html>
