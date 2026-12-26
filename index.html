@@ -17,12 +17,18 @@
   #out { background: #c0392b; padding: 22px; }
   #flip { background: #4a5266; font-size: 16px; }
   #msg { font-size: 18px; min-height: 50px; }
+  #who { font-size: 22px; font-weight: bold; min-height: 30px; margin: 0 0 8px; }
+  #area { font-size: 16px; padding: 10px; border-radius: 10px; margin: 0 0 10px; background: #e3e5ea; }
+  #area.ok { background: #d7f0e0; color: #11603a; }
+  #area.no { background: #fadcd9; color: #8b1e14; }
 </style>
 </head>
 <body>
 <main>
   <h2>ลงเวลาเข้าออกงาน</h2>
-  <input id="name" placeholder="ชื่อของคุณ" maxlength="60">
+  <p id="area">กำลังหาตำแหน่ง...</p>
+  <input id="code" placeholder="รหัสพนักงาน เช่น 01" inputmode="numeric" maxlength="10">
+  <p id="who"></p>
   <video id="video" autoplay playsinline muted></video>
   <button id="flip">สลับกล้องหน้า/หลัง</button>
   <button id="in" disabled>📷 ถ่ายรูป Check In</button>
@@ -31,16 +37,77 @@
 </main>
 <script>
   // วางลิงก์ Web app จาก Apps Script (ลงท้ายด้วย /exec)
-  const API_URL = 'https://script.google.com/macros/s/AKfycbynPfWckWqhB8oqbrEMzsg7AVFzlRuauqJCY6BYly5kpQbo_CZ9vjnIvU1auFHTsIA_wA/exec';
+  const API_URL = 'https://script.google.com/macros/s/AKfycbwVi_m1fX6mZO8R6hxrn2IDy8fbufdkr3PBnb65HH7MlDwA3wFqtELAuoHwOyKqYuCh0w/exec';
 
   const $ = id => document.getElementById(id);
   let facing = 'user', stream = null, sending = false;
 
-  try { $('name').value = localStorage.getItem('name') || ''; } catch (e) {}
+  const DEMO = !API_URL.startsWith('https://'); // ยังไม่ใส่ลิงก์ = โหมดดูหน้าตา
+  let shop = null, inRange = false, person = '', timer = null;
+
+  try { $('code').value = localStorage.getItem('code') || ''; } catch (e) {}
 
   function buttons() {
-    $('in').disabled = $('out').disabled = sending || !stream;
+    $('in').disabled = $('out').disabled = !DEMO && (sending || !stream || !inRange || !person);
     $('flip').disabled = sending;
+  }
+
+  function area(text, cls) {
+    $('area').textContent = text;
+    $('area').className = cls || '';
+  }
+
+  function meters(a, b) {
+    const rad = d => d * Math.PI / 180;
+    const x = Math.sin(rad(b.lat - a.lat) / 2) ** 2 +
+      Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+    return Math.round(2 * 6371000 * Math.asin(Math.sqrt(x)));
+  }
+
+  // นอกพื้นที่ = ปุ่มกดไม่ได้
+  async function watchArea() {
+    if (DEMO) return area('✅ อยู่ในพื้นที่ร้าน', 'ok');
+    try {
+      shop = await (await fetch(API_URL)).json();
+    } catch (e) {
+      return area('❌ ติดต่อระบบไม่ได้ ลองรีเฟรชหน้า', 'no');
+    }
+    if (!shop.lat && !shop.lng) return area('❌ ร้านยังไม่ได้ตั้งพิกัด', 'no');
+    navigator.geolocation.watchPosition(p => {
+      const d = meters({ lat: p.coords.latitude, lng: p.coords.longitude }, shop);
+      const weak = p.coords.accuracy > 100;
+      inRange = !weak && d <= shop.radius;
+      if (weak) area('⏳ GPS ยังไม่แม่น ลองขยับใกล้หน้าร้าน', 'no');
+      else if (inRange) area('✅ อยู่ในพื้นที่ร้าน (' + d + ' ม.)', 'ok');
+      else area('❌ อยู่นอกพื้นที่ ห่างจากร้าน ' + d + ' ม.', 'no');
+      buttons();
+    }, () => {
+      inRange = false;
+      area('❌ กรุณาเปิดและอนุญาตตำแหน่ง แล้วรีเฟรช', 'no');
+      buttons();
+    }, { enableHighAccuracy: true, maximumAge: 5000 });
+  }
+
+  // แสดงชื่อจากรหัส จะได้ไม่ลงผิดคน
+  function lookup() {
+    person = '';
+    $('who').textContent = '';
+    buttons();
+    clearTimeout(timer);
+    const code = $('code').value.trim();
+    if (!code) return;
+    timer = setTimeout(async () => {
+      try {
+        const r = DEMO ? { name: { '01': 'ฟ้า', '02': 'เฟริน' }[code] || '' }
+          : await (await fetch(API_URL + '?code=' + encodeURIComponent(code))).json();
+        if (code !== $('code').value.trim()) return;
+        person = r.name;
+        $('who').textContent = person ? '👤 ' + person : 'ไม่พบรหัสนี้';
+      } catch (e) {
+        $('who').textContent = 'เช็กรหัสไม่ได้ ลองพิมพ์ใหม่';
+      }
+      buttons();
+    }, 500);
   }
 
   function stopCamera() {
@@ -90,8 +157,10 @@
   }
 
   async function send(type) {
-    const name = $('name').value.trim();
-    if (!name) { $('msg').textContent = 'ใส่ชื่อก่อน'; return; }
+    if (DEMO) { $('msg').textContent = '✅ ตัวอย่าง: ' + (person || 'ฟ้า') + ' บันทึกแล้ว (ยังไม่ได้ส่งจริง)'; return; }
+    const code = $('code').value.trim();
+    const name = person;
+    if (!name || !inRange) return;
     const photo = takePhoto(name);
     if (!photo) { $('msg').textContent = 'กล้องยังไม่พร้อม'; return; }
     sending = true;
@@ -103,11 +172,11 @@
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ name, type, photo, ...position })
+        body: JSON.stringify({ code, type, photo, ...position })
       });
       const r = await res.json();
       $('msg').textContent = (r.ok ? '✅ ' : '❌ ') + r.message;
-      try { localStorage.setItem('name', name); } catch (e) {}
+      try { localStorage.setItem('code', code); } catch (e) {}
     } catch (e) {
       $('msg').textContent = '❌ ส่งไม่สำเร็จ เช็กอินเทอร์เน็ตแล้วลองใหม่';
     }
@@ -120,6 +189,9 @@
   $('out').onclick = () => send('OUT');
   $('flip').onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; startCamera(); };
   document.addEventListener('visibilitychange', () => document.hidden ? stopCamera() : startCamera());
+  $('code').oninput = lookup;
+  lookup();
+  watchArea();
   startCamera();
 </script>
 </body>
